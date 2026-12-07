@@ -65,6 +65,30 @@ function isASNumber(query: string): boolean {
   return /^AS\d+$/i.test(query) || /^\d+$/.test(query);
 }
 
+// RDAP servers for TLDs that run RDAP but are missing from the IANA
+// bootstrap registry (which node-rdap relies on).
+const EXTRA_RDAP_SERVERS: Record<string, string> = {
+  ch: "https://rdap.nic.ch",
+  li: "https://rdap.nic.ch",
+};
+
+async function lookupExtraRdapDomain(
+  domainName: string,
+): Promise<any | undefined> {
+  const tld = domainName.split(".").pop() || "";
+  const base = EXTRA_RDAP_SERVERS[tld];
+  if (!base) return undefined;
+
+  const res = await fetch(
+    `${base}/domain/${encodeURIComponent(domainName)}`,
+    { headers: { Accept: "application/rdap+json, application/json" } },
+  );
+  if (!res.ok) {
+    throw new Error(`RDAP server returned ${res.status}`);
+  }
+  return await res.json();
+}
+
 export async function lookupRdap(query: string): Promise<any> {
   const cleanQuery = query.trim().toLowerCase();
 
@@ -75,6 +99,8 @@ export async function lookupRdap(query: string): Promise<any> {
     return await autnum(parseInt(asNumber));
   } else {
     const domainToQuery = extractDomain(cleanQuery) || cleanQuery;
+    const extra = await lookupExtraRdapDomain(domainToQuery);
+    if (extra !== undefined) return extra;
     return await domain(domainToQuery);
   }
 }
@@ -115,6 +141,10 @@ function parseRdapEntity(entities: any[]): {
     if (entity.roles?.includes("registrar")) {
       if (entity.vcardArray?.[1]) {
         registrar = extractVcardField(entity.vcardArray[1], "fn");
+        if (registrar === "Unknown") {
+          // e.g. rdap.nic.ch only provides "org" for the registrar
+          registrar = extractVcardField(entity.vcardArray[1], "org");
+        }
         registrantOrganization = extractVcardField(entity.vcardArray[1], "org");
       }
 

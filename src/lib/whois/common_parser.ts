@@ -73,8 +73,59 @@ export async function applyParams(result: WhoisAnalyzeResult) {
   return result;
 }
 
+const MULTI_VALUE_BLOCK_KEYS = new Set([
+  "name servers",
+  "nameservers",
+  "name server",
+  "status",
+  "domain status",
+]);
+
+/**
+ * Some registries (e.g. SWITCH for .ch/.li, Nominet for .uk) put the value
+ * on the lines after a bare "Key:" header:
+ *
+ *   Domain name:
+ *   example.ch
+ *
+ * Rewrite such blocks to "Key: value" so the line parser can read them.
+ * Only the first value line is attached, except for multi-value keys
+ * (name servers, status), where every value line is attached.
+ */
+export function normalizeBlockWhois(data: string): string {
+  const lines = data.replace(/\r/g, "").split("\n");
+  const out: string[] = [];
+  const isKeyValue = (l: string) => /^[^:]+:(\s|$)/.test(l.trim());
+
+  for (let i = 0; i < lines.length; i++) {
+    const header = lines[i].trim().match(/^([^:]{1,60}):$/);
+    if (!header) {
+      out.push(lines[i]);
+      continue;
+    }
+    const key = header[1].trim();
+    const multi = MULTI_VALUE_BLOCK_KEYS.has(key.toLowerCase());
+    const headerIndex = out.push(lines[i]) - 1;
+    let attached = 0;
+    while (i + 1 < lines.length && lines[i + 1].trim() !== "") {
+      const next = lines[i + 1].trim();
+      i++;
+      if (isKeyValue(next) || (attached > 0 && !multi)) {
+        out.push(lines[i]);
+        continue;
+      }
+      out.push(`${key}: ${next}`);
+      attached++;
+    }
+    // Drop the bare header once its values are attached, so it is not
+    // parsed as an extra empty value.
+    if (attached > 0) out.splice(headerIndex, 1);
+  }
+  return out.join("\n");
+}
+
 export async function analyzeWhois(data: string): Promise<WhoisAnalyzeResult> {
-  const lines = data
+  const lines = normalizeBlockWhois(data)
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -143,6 +194,7 @@ export async function analyzeWhois(data: string): Promise<WhoisAnalyzeResult> {
         break;
       case "creation date":
       case "registered date":
+      case "first registration date":
         result.creationDate = analyzeTime(value);
         break;
       case "domain name commencement date":
@@ -177,6 +229,7 @@ export async function analyzeWhois(data: string): Promise<WhoisAnalyzeResult> {
         result.nameServers.push(value);
         break;
       case "nameservers":
+      case "name servers":
         result.nameServers.push(value);
         break;
       case "nserver":
